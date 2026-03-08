@@ -1,306 +1,187 @@
-FeatureScript 2399;
-import(path : "onshape/std/common.fs", version : "2399.0");
+FeatureScript 2892;
+import(path : "onshape/std/common.fs", version : "2892.0");
 
-// Custom bounds for bearing parameters
-export const INTERFERENCE_BOUNDS =
+/**
+ * MF63ZZ Flanged Bearing Press Fit Feature
+ *
+ * Bearing Specifications (MF63ZZ):
+ *   Inner Diameter (ID) : 3.0 mm
+ *   Outer Diameter (OD) : 6.0 mm  <- main bore press fit
+ *   Flange Diameter     : 7.2 mm  <- flange recess
+ *   Total Width         : 2.5 mm
+ *   Flange Thickness    : 0.6 mm
+ *   Body Depth          : 1.9 mm  (2.5 - 0.6)
+ *
+ * Usage:
+ *   1. Create placeholder holes in your part (any diameter, depth not critical).
+ *   2. Apply this feature, selecting the circular top edge(s) of each placeholder hole.
+ *   3. The feature replaces each hole with a correct stepped pocket:
+ *        - Deep bore    : Dia(OD + press_fit_allowance) x body_depth
+ *        - Flange recess: Dia(flange_OD + clearance)   x flange_thickness
+ *
+ * Press-fit note for FDM 3D printing:
+ *   FDM holes typically print 0.1-0.3 mm undersized. The default interference
+ *   of -0.1 mm (bore 0.1 mm smaller than bearing OD) is a good FDM starting point.
+ */
+
+const BEARING_OD         = 6.0 * millimeter;
+const BEARING_FLANGE_OD  = 7.2 * millimeter;
+const BEARING_FLANGE_T   = 0.6 * millimeter;
+const BEARING_BODY_DEPTH = 1.9 * millimeter;  // total width 2.5 - flange 0.6
+
+export const PRESS_FIT_BOUNDS =
 {
-    (meter)      : [0.0, 0.0001, 0.001],
-    (centimeter) : 0.01,
-    (millimeter) : 0.1,
-    (inch)       : 0.004
+    (meter)      : [-3e-4, -1e-4, 3e-4],
+    (millimeter) : -0.1,
+    (inch)       : -0.004
 } as LengthBoundSpec;
 
-export const FLANGE_DEPTH_BOUNDS =
+export const FLANGE_CLEARANCE_BOUNDS =
 {
-    (meter)      : [0.0, 0.00065, 0.005],
-    (centimeter) : 0.065,
-    (millimeter) : 0.65,
-    (inch)       : 0.026
+    (meter)      : [0.0, 2e-4, 1e-3],
+    (millimeter) : 0.2,
+    (inch)       : 0.008
 } as LengthBoundSpec;
 
-export const BEARING_DEPTH_BOUNDS =
+export const DEPTH_EXTRA_BOUNDS =
 {
-    (meter)      : [0.0001, 0.0026, 0.02],
-    (centimeter) : 0.26,
-    (millimeter) : 2.6,
-    (inch)       : 0.102
+    (meter)      : [0.0, 2e-4, 2e-3],
+    (millimeter) : 0.2,
+    (inch)       : 0.008
 } as LengthBoundSpec;
 
-// Bearing model enumeration
-export enum BearingModel
-{
-    annotation { "Name" : "MF63ZZ (3x6x2.5mm)" }
-    MF63ZZ,
-    annotation { "Name" : "MF83ZZ (3x8x3mm)" }
-    MF83ZZ,
-    annotation { "Name" : "MF84ZZ (4x8x3mm)" }
-    MF84ZZ,
-    annotation { "Name" : "MF85ZZ (5x8x2.5mm)" }
-    MF85ZZ,
-    annotation { "Name" : "MF95ZZ (5x9x3mm)" }
-    MF95ZZ,
-    annotation { "Name" : "MF105ZZ (5x10x4mm)" }
-    MF105ZZ
-}
 
-annotation { "Feature Type Name" : "Flange Bearing Press Fit v2" }
-export const flangeBearingPressFitV2 = defineFeature(function(context is Context, id is Id, definition is map)
+annotation { "Feature Type Name" : "MF63ZZ Bearing Press Fit" }
+export const mf63zzBearingPressFit = defineFeature(function(context is Context, id is Id, definition is map)
     precondition
     {
-        annotation { "Name" : "Hole edges", "Filter" : EntityType.EDGE && GeometryType.CIRCLE, "MaxNumberOfPicks" : 100 }
+        // --- Geometry selection ---
+        annotation {
+            "Name"             : "Hole edge(s)",
+            "Description"      : "Select the circular rim edge of each placeholder hole.",
+            "Filter"           : EntityType.EDGE && GeometryType.CIRCLE,
+            "MaxNumberOfPicks" : 20
+        }
         definition.holeEdges is Query;
-        
-        annotation { "Name" : "Bearing Model" }
-        definition.bearingModel is BearingModel;
-        
-        annotation { "Name" : "Press fit interference (mm)" }
-        isLength(definition.interference, INTERFERENCE_BOUNDS);
-        
-        annotation { "Name" : "Flange recess depth (mm)" }
-        isLength(definition.flangeDepth, FLANGE_DEPTH_BOUNDS);
-        
-        annotation { "Name" : "Bearing depth (mm)" }
-        isLength(definition.bearingDepth, BEARING_DEPTH_BOUNDS);
-        
-        annotation { "Name" : "Through hole", "Default" : false }
-        definition.throughHole is boolean;
-        
-        annotation { "Name" : "Flip direction", "Default" : false }
-        definition.flipDirection is boolean;
+
+        // --- Tolerances ---
+        annotation {
+            "Name"        : "Press-fit interference",
+            "Description" : "Added to bearing OD to set bore diameter. Negative = tighter interference fit. Default -0.1 mm suits most FDM prints."
+        }
+        isLength(definition.pressFitAllowance, PRESS_FIT_BOUNDS);
+
+        annotation {
+            "Name"        : "Flange recess clearance",
+            "Description" : "Extra diameter added to flange OD for the recess pocket. 0.2 mm gives a sliding fit."
+        }
+        isLength(definition.flangeClearance, FLANGE_CLEARANCE_BOUNDS);
+
+        annotation {
+            "Name"        : "Extra depth (bottom clearance)",
+            "Description" : "Additional depth below bearing body so bearing does not bottom out. 0.2 mm or more recommended for FDM."
+        }
+        isLength(definition.extraDepth, DEPTH_EXTRA_BOUNDS);
     }
     {
-        // Get bearing dimensions based on model
-        const bearingDims = getBearingDimensions(definition.bearingModel);
-        
-        // Calculate press-fit diameters
-        const flangePressFitDia = bearingDims.flangeDia - definition.interference;
-        const bearingPressFitDia = bearingDims.bearingOD - definition.interference;
-        const boreID = bearingDims.bearingID;
-        
-        var edgeArray = evaluateQuery(context, definition.holeEdges);
-        
-        if (size(edgeArray) == 0)
-        {
-            throw regenError("No holes selected. Please select the circular edges of the holes.");
-        }
-        
-        // Process each circular hole
+        // Computed pocket dimensions
+        const boreDia     = BEARING_OD        + definition.pressFitAllowance;
+        const flangeDia   = BEARING_FLANGE_OD + definition.flangeClearance;
+        const bodyDepth   = BEARING_BODY_DEPTH + definition.extraDepth;
+        const flangeDepth = BEARING_FLANGE_T;
+
+        // Process each selected circular edge independently
+        const edgeArray = evaluateQuery(context, definition.holeEdges);
+
         for (var i = 0; i < size(edgeArray); i += 1)
         {
-            var edge = edgeArray[i];
-            
-            // Get the circle definition to find center and normal
-            var circleDef = evCurveDefinition(context, {
-                "edge" : edge
-            });
-            
-            // Get the center point and normal of the circle
-            var holeCenter = circleDef.coordSystem.origin;
-            var holeNormal = circleDef.coordSystem.zAxis;
-            
-            // Flip direction if needed
-            if (definition.flipDirection)
+            const edgeSuffix = toString(i);
+            const edge       = edgeArray[i];
+            const faceId     = id + ("edge" ~ edgeSuffix);
+    
+            const circleDef = evCurveDefinition(context, { "edge" : edge, "returnBSplinesAsOther" : true });
+            const center    = circleDef.coordSystem.origin;
+
+            const adjFaces    = evaluateQuery(context, qAdjacent(edge, AdjacencyType.EDGE, EntityType.FACE));
+            var   entryFace   = adjFaces[0];  // fallback
+
+            for (var f in adjFaces)
             {
-                holeNormal = -holeNormal;
-            }
-            
-            // Create a sketch plane at the hole
-            var sketchPlane = plane(holeCenter, holeNormal);
-            
-            // Create first sketch for flange recess
-            const sketch = newSketchOnPlane(context, id + ("sketch" ~ i), {
-                "sketchPlane" : sketchPlane
-            });
-            
-            // Draw flange recess circle (largest diameter)
-            skCircle(sketch, "flangeCircle", {
-                "center" : vector(0, 0) * millimeter,
-                "radius" : flangePressFitDia / 2
-            });
-            
-            skSolve(sketch);
-            
-            // Get the center point for selecting regions
-            var centerPoint = vector(0, 0, 0) * millimeter;
-            
-            // Try to extrude flange recess - use UP_TO_NEXT if depth might be an issue
-            try
-            {
-                opExtrude(context, id + ("flangeRecess" ~ i), {
-                    "entities" : qSketchRegion(id + ("sketch" ~ i)),
-                    "direction" : holeNormal,
-                    "endBound" : BoundingType.BLIND,
-                    "endDepth" : definition.flangeDepth,
-                    "operationType" : NewBodyOperationType.REMOVE
-                });
-            }
-            catch
-            {
-                // If blind depth fails, try UP_TO_NEXT
-                opExtrude(context, id + ("flangeRecess" ~ i), {
-                    "entities" : qSketchRegion(id + ("sketch" ~ i)),
-                    "direction" : holeNormal,
-                    "endBound" : BoundingType.UP_TO_NEXT,
-                    "operationType" : NewBodyOperationType.REMOVE
-                });
-            }
-            
-            // Delete the flange sketch before making the bearing sketch
-            opDeleteBodies(context, id + ("deleteFlangeSketch" ~ i), {
-                "entities" : qCreatedBy(id + ("sketch" ~ i), EntityType.BODY)
-            });
-            
-            // Create another sketch for the bearing body
-            const sketch2 = newSketchOnPlane(context, id + ("sketch2_" ~ i), {
-                "sketchPlane" : sketchPlane
-            });
-            
-            skCircle(sketch2, "bearingCircle", {
-                "center" : vector(0, 0) * millimeter,
-                "radius" : bearingPressFitDia / 2
-            });
-            
-            skSolve(sketch2);
-            
-            // Extrude bearing body pocket
-            try
-            {
-                opExtrude(context, id + ("bearingPocket" ~ i), {
-                    "entities" : qSketchRegion(id + ("sketch2_" ~ i)),
-                    "direction" : holeNormal,
-                    "endBound" : BoundingType.BLIND,
-                    "endDepth" : definition.bearingDepth,
-                    "operationType" : NewBodyOperationType.REMOVE
-                });
-            }
-            catch
-            {
-                opExtrude(context, id + ("bearingPocket" ~ i), {
-                    "entities" : qSketchRegion(id + ("sketch2_" ~ i)),
-                    "direction" : holeNormal,
-                    "endBound" : BoundingType.UP_TO_NEXT,
-                    "operationType" : NewBodyOperationType.REMOVE
-                });
-            }
-            
-            // Delete the bearing sketch
-            opDeleteBodies(context, id + ("deleteBearingSketch" ~ i), {
-                "entities" : qCreatedBy(id + ("sketch2_" ~ i), EntityType.BODY)
-            });
-            
-            // Create final sketch for the bore
-            const sketch3 = newSketchOnPlane(context, id + ("sketch3_" ~ i), {
-                "sketchPlane" : sketchPlane
-            });
-            
-            skCircle(sketch3, "boreCircle", {
-                "center" : vector(0, 0) * millimeter,
-                "radius" : boreID / 2
-            });
-            
-            skSolve(sketch3);
-            
-            // Extrude center bore
-            if (definition.throughHole)
-            {
-                opExtrude(context, id + ("boreThroughHole" ~ i), {
-                    "entities" : qSketchRegion(id + ("sketch3_" ~ i)),
-                    "direction" : holeNormal,
-                    "endBound" : BoundingType.THROUGH_ALL,
-                    "operationType" : NewBodyOperationType.REMOVE
-                });
-            }
-            else
-            {
-                try
+                const surfType = evSurfaceDefinition(context, { "face" : f });
+                if (surfType.surfaceType == SurfaceType.PLANE)
                 {
-                    opExtrude(context, id + ("boreBlindHole" ~ i), {
-                        "entities" : qSketchRegion(id + ("sketch3_" ~ i)),
-                        "direction" : holeNormal,
-                        "endBound" : BoundingType.BLIND,
-                        "endDepth" : definition.bearingDepth,
-                        "operationType" : NewBodyOperationType.REMOVE
-                    });
-                }
-                catch
-                {
-                    opExtrude(context, id + ("boreBlindHole" ~ i), {
-                        "entities" : qSketchRegion(id + ("sketch3_" ~ i)),
-                        "direction" : holeNormal,
-                        "endBound" : BoundingType.UP_TO_NEXT,
-                        "operationType" : NewBodyOperationType.REMOVE
-                    });
+                    entryFace = f;
+                    break;
                 }
             }
-            
-            // Delete the bore sketch
-            opDeleteBodies(context, id + ("deleteBoreSketch" ~ i), {
-                "entities" : qCreatedBy(id + ("sketch3_" ~ i), EntityType.BODY)
+
+            const entryPlane = evPlane(context, { "face" : entryFace });
+
+            const faceNormal = entryPlane.normal;
+
+
+            const sketchPlane = plane(center, faceNormal);
+
+
+            const targetBody = qOwnerBody(edge);
+
+            const skFlange = newSketchOnPlane(context, faceId + "skFlange", {
+                "sketchPlane" : sketchPlane
+            });
+            skCircle(skFlange, "c", {
+                "center" : vector(0, 0) * millimeter,
+                "radius" : flangeDia / 2
+            });
+            skSolve(skFlange);
+
+            const flangeRegion = qNthElement(qSketchRegion(faceId + "skFlange", false), 0);
+
+            opExtrude(context, faceId + "extrudeFlange", {
+                "entities"  : flangeRegion,
+                "direction" : -faceNormal,
+                "endBound"  : BoundingType.BLIND,
+                "endDepth"  : flangeDepth
+            });
+
+            opDeleteBodies(context, faceId + "delSkFlange", {
+                "entities" : qCreatedBy(faceId + "skFlange", EntityType.BODY)
+            });
+
+
+            const skBore = newSketchOnPlane(context, faceId + "skBore", {
+                "sketchPlane" : sketchPlane
+            });
+            skCircle(skBore, "c", {
+                "center" : vector(0, 0) * millimeter,
+                "radius" : boreDia / 2
+            });
+            skSolve(skBore);
+
+            const boreRegion = qNthElement(qSketchRegion(faceId + "skBore", false), 0);
+
+            opExtrude(context, faceId + "extrudeBore", {
+                "entities"  : boreRegion,
+                "direction" : -faceNormal,
+                "endBound"  : BoundingType.BLIND,
+                "endDepth"  : bodyDepth
+            });
+
+            opDeleteBodies(context, faceId + "delSkBore", {
+                "entities" : qCreatedBy(faceId + "skBore", EntityType.BODY)
+            });
+
+            // --- Single boolean: subtract both tool bodies at once ---
+            const allTools = qUnion([
+                qCreatedBy(faceId + "extrudeFlange", EntityType.BODY),
+                qCreatedBy(faceId + "extrudeBore",   EntityType.BODY)
+            ]);
+
+            opBoolean(context, faceId + "boolCut", {
+                "tools"         : allTools,
+                "targets"       : targetBody,
+                "operationType" : BooleanOperationType.SUBTRACTION,
+                "keepTools"     : false
             });
         }
-    });
-
-// Function to get bearing dimensions
-function getBearingDimensions(model is BearingModel) returns map
-{
-    if (model == BearingModel.MF63ZZ)
-    {
-        return {
-            "bearingOD" : 6.0 * millimeter,
-            "bearingID" : 3.0 * millimeter,
-            "bearingHeight" : 2.5 * millimeter,
-            "flangeDia" : 7.2 * millimeter,
-            "flangeThickness" : 0.6 * millimeter
-        };
     }
-    else if (model == BearingModel.MF83ZZ)
-    {
-        return {
-            "bearingOD" : 8.0 * millimeter,
-            "bearingID" : 3.0 * millimeter,
-            "bearingHeight" : 3.0 * millimeter,
-            "flangeDia" : 9.5 * millimeter,
-            "flangeThickness" : 0.6 * millimeter
-        };
-    }
-    else if (model == BearingModel.MF84ZZ)
-    {
-        return {
-            "bearingOD" : 8.0 * millimeter,
-            "bearingID" : 4.0 * millimeter,
-            "bearingHeight" : 3.0 * millimeter,
-            "flangeDia" : 9.5 * millimeter,
-            "flangeThickness" : 0.6 * millimeter
-        };
-    }
-    else if (model == BearingModel.MF85ZZ)
-    {
-        return {
-            "bearingOD" : 8.0 * millimeter,
-            "bearingID" : 5.0 * millimeter,
-            "bearingHeight" : 2.5 * millimeter,
-            "flangeDia" : 9.5 * millimeter,
-            "flangeThickness" : 0.6 * millimeter
-        };
-    }
-    else if (model == BearingModel.MF95ZZ)
-    {
-        return {
-            "bearingOD" : 9.0 * millimeter,
-            "bearingID" : 5.0 * millimeter,
-            "bearingHeight" : 3.0 * millimeter,
-            "flangeDia" : 10.5 * millimeter,
-            "flangeThickness" : 0.6 * millimeter
-        };
-    }
-    else // MF105ZZ
-    {
-        return {
-            "bearingOD" : 10.0 * millimeter,
-            "bearingID" : 5.0 * millimeter,
-            "bearingHeight" : 4.0 * millimeter,
-            "flangeDia" : 11.5 * millimeter,
-            "flangeThickness" : 0.8 * millimeter
-        };
-    }
-}
+);
